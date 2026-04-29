@@ -28,6 +28,25 @@ final class EngineCoordinator {
         await startEngine(for: group)
     }
 
+    func addPeer(toGroupId id: UUID, peer: URL) async throws {
+        guard let idx = config.groups.firstIndex(where: { $0.id == id }) else { return }
+        let existing = config.groups[idx]
+        let canonical = peer.canonicalPath
+        if existing.peerPaths.contains(canonical) { return }
+
+        if let engine = engines.removeValue(forKey: id) {
+            await engine.stop()
+        }
+        let updated = SyncGroup(
+            id: existing.id,
+            name: existing.name,
+            peers: existing.peerURLs + [peer]
+        )
+        config.groups[idx] = updated
+        try ConfigStore.shared.save(config)
+        await startEngine(for: updated)
+    }
+
     func removeGroup(id: UUID) async throws {
         if let engine = engines.removeValue(forKey: id) {
             await engine.stop()

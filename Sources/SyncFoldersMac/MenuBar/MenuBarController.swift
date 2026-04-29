@@ -104,6 +104,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             menu.addItem(item)
         }
         menu.addItem(.separator())
+        let addPeer = NSMenuItem(title: "Add folder to this group…", action: #selector(addPeerToGroup(_:)), keyEquivalent: "")
+        addPeer.target = self
+        addPeer.representedObject = group.id
+        menu.addItem(addPeer)
         let resync = NSMenuItem(title: "Force resync", action: #selector(forceResync(_:)), keyEquivalent: "")
         resync.target = self
         resync.representedObject = group.id
@@ -119,6 +123,36 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func addGroup(_ sender: Any?) {
         addGroupWindow.present(coordinator: coordinator)
+    }
+
+    @objc private func addPeerToGroup(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID,
+              let group = coordinator.config.groups.first(where: { $0.id == id }) else { return }
+
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        panel.treatsFilePackagesAsDirectories = true
+        panel.prompt = "Add"
+        panel.message = "Pick a folder to add to '\(group.name)'. Its contents will be merged with the existing peers."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        if group.peerPaths.contains(url.canonicalPath) {
+            showAlert("That folder is already in this group.", style: .informational)
+            return
+        }
+
+        Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                try await self.coordinator.addPeer(toGroupId: id, peer: url)
+            } catch {
+                self.showAlert("Failed to add folder: \(error.localizedDescription)", style: .critical)
+            }
+            self.rebuildMenu()
+        }
     }
 
     @objc private func removeGroup(_ sender: NSMenuItem) {
