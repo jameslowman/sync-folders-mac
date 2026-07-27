@@ -10,6 +10,8 @@ final class StateStore: @unchecked Sendable {
     private let url: URL
     private let queue = DispatchQueue(label: "\(AppPaths.bundleId).state")
     private var cache: [String: FileState]
+    private var dirty = false
+    private var flushScheduled = false
 
     init(groupId: UUID) {
         AppPaths.ensureSupportDirectories()
@@ -31,14 +33,14 @@ final class StateStore: @unchecked Sendable {
     func set(_ relativePath: String, state: FileState) {
         queue.sync {
             cache[relativePath] = state
-            persist()
+            scheduleFlush()
         }
     }
 
     func remove(_ relativePath: String) {
         queue.sync {
             cache.removeValue(forKey: relativePath)
-            persist()
+            scheduleFlush()
         }
     }
 
@@ -46,9 +48,26 @@ final class StateStore: @unchecked Sendable {
         queue.sync { cache }
     }
 
-    private func persist() {
+    func flush() {
+        queue.sync { persistIfDirty() }
+    }
+
+    // Persisting is debounced: a sync burst (initial scan touches every file) would
+    // otherwise rewrite the entire JSON once per file.
+    private func scheduleFlush() {
+        dirty = true
+        guard !flushScheduled else { return }
+        flushScheduled = true
+        queue.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.persistIfDirty()
+        }
+    }
+
+    private func persistIfDirty() {
+        guard dirty else { return }
+        dirty = false
+        flushScheduled = false
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         if let data = try? encoder.encode(cache) {
             try? data.write(to: url, options: .atomic)

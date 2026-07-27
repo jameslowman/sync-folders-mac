@@ -47,6 +47,7 @@ actor SyncEngine {
         watchers.removeAll()
         debounceTask?.cancel()
         debounceTask = nil
+        stateStore.flush()
     }
 
     func setPaused(_ value: Bool) {
@@ -123,8 +124,10 @@ actor SyncEngine {
             let rel = relativePath(of: event.url, in: peer)
             if rel.isEmpty { return false }
             if Ignore.shouldIgnore(relativePath: rel) { return false }
+            // Must exceed FSEvents latency (0.5s) + debounce (0.4s), or our own writes
+            // re-enter the pipeline and get re-hashed on every peer.
             if let writtenAt = recentlyWritten[event.url.canonicalPath],
-               Date().timeIntervalSince(writtenAt) < 0.8 {
+               Date().timeIntervalSince(writtenAt) < 2.0 {
                 return false
             }
             return true
@@ -197,9 +200,20 @@ actor SyncEngine {
             guard fm.fileExists(atPath: url.path) else { continue }
             let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             if isDir { continue }
-            guard let hash = try? Hashing.sha256(of: url) else { continue }
             let attrs = try? fm.attributesOfItem(atPath: url.path)
             let mtime = (attrs?[.modificationDate] as? Date) ?? .distantPast
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
+            let hash: String
+            // rsync-style quick check: size+mtime match the last synced state → trust the
+            // stored hash instead of re-reading the file. Falls back to hashing on any doubt.
+            if let baseline, baseline.size == size,
+               abs(baseline.mtime.timeIntervalSince(mtime)) < 0.001 {
+                hash = baseline.sha256
+            } else if let computed = try? Hashing.sha256(of: url) {
+                hash = computed
+            } else {
+                continue
+            }
             snapshots.append(PeerSnapshot(peer: peer, url: url, hash: hash, mtime: mtime))
         }
 
